@@ -407,7 +407,7 @@ func TestWithHTTPClientAloneCopiesCallerClientWithoutMutating(t *testing.T) {
 	}
 }
 
-func TestNewWrapsURLParseError(t *testing.T) {
+func TestNewRejectsUnparsableBaseURL(t *testing.T) {
 	_, err := New("://bad")
 	if err == nil || !strings.Contains(err.Error(), "invalid base URL") {
 		t.Fatalf("expected wrapped parse error, got %v", err)

@@ -15,14 +15,14 @@ const secret = "s3cr3t-pw"
 
 func TestRedactURLMasksUserinfoPasswordAndQuery(t *testing.T) {
 	got := redactURL("http://admin:" + secret + "@example.com/api?apikey=" + secret)
-	if want := "http://admin:xxxxx@example.com/api?apikey=REDACTED"; got != want {
+	if want := "http://xxxxx@example.com/api?apikey=REDACTED"; got != want {
 		t.Fatalf("redactURL = %q, want %q", got, want)
 	}
 }
 
 func TestRedactURLMasksUserinfoPasswordWithoutQuery(t *testing.T) {
 	got := redactURL("http://admin:" + secret + "@example.com/api")
-	if want := "http://admin:xxxxx@example.com/api"; got != want {
+	if want := "http://xxxxx@example.com/api"; got != want {
 		t.Fatalf("redactURL = %q, want %q", got, want)
 	}
 }
@@ -95,5 +95,48 @@ func TestNewInvalidBaseURLDoesNotLeakSecrets(t *testing.T) {
 				t.Errorf("error leaked the secret: %q", err)
 			}
 		})
+	}
+}
+
+func TestRedactURLMasksWholeUserinfo(t *testing.T) {
+	for _, raw := range []string{"http://admin:" + secret + "@h/", "http://" + secret + "@h/"} {
+		if got := redactURL(raw); got != "http://xxxxx@h/" {
+			t.Errorf("redactURL(%q) = %q, want http://xxxxx@h/", raw, got)
+		}
+	}
+}
+
+func TestRedactURLClearsFragment(t *testing.T) {
+	if got := redactURL("http://h/p#token=" + secret); got != "http://h/p" {
+		t.Fatalf("redactURL = %q, want http://h/p", got)
+	}
+}
+
+func TestBaseURLIsRedacted(t *testing.T) {
+	c, err := New("http://u:" + secret + "@h/base")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.BaseURL(); got != "http://xxxxx@h/base" {
+		t.Fatalf("BaseURL() = %q, want http://xxxxx@h/base", got)
+	}
+}
+
+func TestDecodeErrorOmitsBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"x": "` + secret + `"`))
+	}))
+	defer srv.Close()
+	c, err := New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct{ X string }
+	err = c.GetJSON(context.Background(), "/x", nil, &out)
+	if err == nil || !strings.Contains(err.Error(), "decode response") {
+		t.Fatalf("expected a decode error, got %v", err)
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Fatalf("decode error leaked the body: %v", err)
 	}
 }

@@ -17,35 +17,24 @@ import (
 
 const defaultTimeout = 15 * time.Second
 
-// APIError is returned for any non-2xx response.
-type APIError struct {
-	Status int
-	Method string
-	URL    string
-	Body   string
-}
-
-func (e *APIError) Error() string {
-	return fmt.Sprintf("%s %s: HTTP %d: %s", e.Method, e.URL, e.Status, truncate(e.Body, 200))
-}
-
 // redactedUnparsable stands in for a URL that does not parse. Such a URL
 // cannot be redacted piece by piece, so none of it is shown.
 const redactedUnparsable = "(unparsable URL, redacted)"
 
 // redactURL returns a copy of rawURL that is safe to put in an error: every
-// query parameter value becomes "REDACTED" (names are kept) and a userinfo
-// password becomes "xxxxx" (url.URL.Redacted; the username is kept). It is
-// the single choke point every error path in this package must send a URL
-// through, since query strings routinely carry secrets (e.g. Tautulli's
-// apikey parameter) and a base URL can carry credentials. Input that does
-// not parse is replaced whole by redactedUnparsable.
+// query parameter value becomes "REDACTED" (names are kept), any userinfo is
+// replaced whole by "xxxxx" (a username alone can be a token), and the
+// fragment is dropped. It is the single choke point every error path in this
+// package must send a URL through, since query strings routinely carry
+// secrets (e.g. Tautulli's apikey parameter) and a base URL can carry
+// credentials. Input that does not parse is replaced whole by
+// redactedUnparsable.
 func redactURL(rawURL string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return redactedUnparsable
 	}
-	if u.RawQuery == "" && u.User == nil {
+	if u.RawQuery == "" && u.User == nil && u.Fragment == "" && u.RawFragment == "" {
 		return rawURL
 	}
 	if u.RawQuery != "" {
@@ -59,7 +48,11 @@ func redactURL(rawURL string) string {
 		}
 		u.RawQuery = q.Encode()
 	}
-	return u.Redacted()
+	if u.User != nil {
+		u.User = url.User("xxxxx")
+	}
+	u.Fragment, u.RawFragment = "", ""
+	return u.String()
 }
 
 // hasQuery reports whether rawURL carries a query string. Unparsable input
@@ -183,8 +176,10 @@ func New(baseURL string, opts ...Option) (*Client, error) {
 // HTTP returns the underlying http.Client, e.g. for cookie-jar sharing.
 func (c *Client) HTTP() *http.Client { return c.http }
 
-// BaseURL returns the client's configured base URL.
-func (c *Client) BaseURL() string { return c.base.String() }
+// BaseURL returns the client's configured base URL, redacted the way errors
+// are (userinfo masked, query values replaced, fragment dropped), so it is
+// safe to log or show.
+func (c *Client) BaseURL() string { return redactURL(c.base.String()) }
 
 func (c *Client) resolve(path string, query url.Values) string {
 	u := *c.base
@@ -221,11 +216,14 @@ func (c *Client) do(ctx context.Context, method, rawURL string, body io.Reader, 
 		return nil, fmt.Errorf("httpx: read %s %s: %w", method, redactURL(rawURL), err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		respBody := string(raw)
-		if hasQuery(rawURL) {
-			respBody = "(body omitted: request carried query parameters)"
+		apiErr := &APIError{Status: resp.StatusCode, Method: method, URL: redactURL(rawURL), Body: string(raw)}
+		switch v, ok := parseValidation(raw); {
+		case hasQuery(rawURL):
+			apiErr.Body = "(body omitted: request carried query parameters)"
+		case ok:
+			apiErr.Body, apiErr.Validation = renderValidation(v), v
 		}
-		return nil, &APIError{Status: resp.StatusCode, Method: method, URL: redactURL(rawURL), Body: respBody}
+		return nil, apiErr
 	}
 	return raw, nil
 }
@@ -235,7 +233,9 @@ func decode(raw []byte, out any) error {
 		return nil
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("httpx: decode response: %w (body: %s)", err, truncate(string(raw), 200))
+		// The body is left out: a response that fails to decode can still
+		// carry secrets (an arr download client echoes its password).
+		return fmt.Errorf("httpx: decode response: %w", err)
 	}
 	return nil
 }
