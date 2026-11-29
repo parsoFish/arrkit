@@ -55,12 +55,18 @@ func (c *HTTPClient) call(ctx context.Context, cmd string, extra url.Values, out
 
 	var env envelope
 	if err := c.h.GetJSON(ctx, apiPath, q, &env); err != nil {
+		if typed := classifyHTTP(err); typed != nil {
+			return fmt.Errorf("tautulli %s: %w", cmd, typed)
+		}
 		return fmt.Errorf("tautulli %s: %w", cmd, err)
 	}
 	if env.Response.Result != "success" {
 		msg := "unknown error"
 		if env.Response.Message != nil {
 			msg = *env.Response.Message
+		}
+		if typed := classifyMessage(msg); typed != nil {
+			return fmt.Errorf("tautulli %s: %s: %w", cmd, msg, typed)
 		}
 		return fmt.Errorf("tautulli %s: %s", cmd, msg)
 	}
