@@ -3,14 +3,12 @@ package qbittorrent
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/parsoFish/arrkit/httpx"
@@ -20,15 +18,19 @@ const apiBase = "/api/v2"
 
 // HTTPClient talks to a real qBittorrent WebUI. It is safe for concurrent
 // use: logins are serialised, so concurrent callers share one session, and a
-// session that expires (403) is renewed once however many callers see it.
+// session that expires (403) is renewed once however many callers see it. A
+// caller waiting for another caller's login gives up when its context ends.
 type HTTPClient struct {
 	h    *httpx.Client
 	user string
 	pass string
+	now  func() time.Time
 
-	mu       sync.Mutex // serialises login; guards loggedIn and session
-	loggedIn bool
-	session  uint64 // bumped by every successful login
+	sem         chan struct{} // one slot: serialises login; holding it guards the fields below
+	loggedIn    bool
+	session     uint64    // bumped by every successful login
+	failedErr   error     // the last rejected login, see failedLoginTTL
+	failedUntil time.Time // when failedErr stops being answered from memory
 }
 
 var _ Client = (*HTTPClient)(nil)
@@ -37,82 +39,22 @@ var _ Client = (*HTTPClient)(nil)
 // requests, so a cookiejar-backed *http.Client is built first and handed to
 // httpx via WithHTTPClient (which stores a shallow copy that keeps the same
 // Jar). qBittorrent also requires a matching Referer header on every request
-// as a CSRF check.
+// as a CSRF check; it is built from the base URL's scheme and host only.
 func New(baseURL, user, pass string, opts ...httpx.Option) (*HTTPClient, error) {
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		return nil, fmt.Errorf("qbittorrent: build cookie jar: %w", err)
 	}
 	hc := &http.Client{Timeout: 15 * time.Second, Jar: jar}
-	all := append([]httpx.Option{httpx.WithHTTPClient(hc), httpx.WithHeader("Referer", baseURL)}, opts...)
-	h, err := httpx.New(baseURL, all...)
+	all := []httpx.Option{httpx.WithHTTPClient(hc)}
+	if ref := refererFor(baseURL); ref != "" {
+		all = append(all, httpx.WithHeader("Referer", ref))
+	}
+	h, err := httpx.New(baseURL, append(all, opts...)...)
 	if err != nil {
 		return nil, fmt.Errorf("qbittorrent: %w", err)
 	}
-	return &HTTPClient{h: h, user: user, pass: pass}, nil
-}
-
-// login authenticates and stores the SID cookie in the shared cookie jar.
-// The caller must hold c.mu. An empty user and pass means the caller relies
-// on qBittorrent's subnet whitelist, so login is skipped entirely.
-func (c *HTTPClient) login(ctx context.Context) error {
-	if c.user == "" && c.pass == "" {
-		return nil
-	}
-	var body string
-	form := url.Values{"username": {c.user}, "password": {c.pass}}
-	if err := c.h.PostForm(ctx, apiBase+"/auth/login", form, &body); err != nil {
-		return fmt.Errorf("qbittorrent login: %w", err)
-	}
-	if strings.TrimSpace(body) != "Ok." {
-		return errors.New("qbittorrent login: invalid credentials")
-	}
-	c.loggedIn = true
-	c.session++
-	return nil
-}
-
-// ensureSession logs in unless a session already exists, and returns the
-// session generation the caller's request runs under.
-func (c *HTTPClient) ensureSession(ctx context.Context) (uint64, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !c.loggedIn {
-		if err := c.login(ctx); err != nil {
-			return 0, err
-		}
-	}
-	return c.session, nil
-}
-
-// renewSession logs in again after a request made under session generation
-// `failed` got a 403. If another caller has already renewed that session, it
-// does nothing.
-func (c *HTTPClient) renewSession(ctx context.Context, failed uint64) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.loggedIn && c.session != failed {
-		return nil
-	}
-	c.loggedIn = false
-	return c.login(ctx)
-}
-
-// withAuth runs fn, logging in first if needed and once more after a 403
-// (the session expired between calls).
-func (c *HTTPClient) withAuth(ctx context.Context, fn func() error) error {
-	session, err := c.ensureSession(ctx)
-	if err != nil {
-		return err
-	}
-	err = fn()
-	if httpx.IsStatus(err, http.StatusForbidden) {
-		if lerr := c.renewSession(ctx, session); lerr != nil {
-			return lerr
-		}
-		return fn()
-	}
-	return err
+	return &HTTPClient{h: h, user: user, pass: pass, now: time.Now, sem: make(chan struct{}, 1)}, nil
 }
 
 // Version fetches /api/v2/app/version, a plain-text endpoint that doubles as
@@ -173,7 +115,7 @@ func (c *HTTPClient) Torrents(ctx context.Context, filter, category string) ([]T
 	out := make([]Torrent, 0, len(raw))
 	for _, r := range raw {
 		out = append(out, Torrent{
-			Hash: r.Hash, Name: r.Name, State: r.State, Category: r.Category,
+			Hash: r.Hash, Name: r.Name, State: NormalizeState(r.State), Category: r.Category,
 			SavePath: r.SavePath, ContentPath: r.ContentPath,
 			Progress: r.Progress, Ratio: r.Ratio,
 			Size: r.Size, Completed: r.Completed, Downloaded: r.Downloaded, Uploaded: r.Uploaded,

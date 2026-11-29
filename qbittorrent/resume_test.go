@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/parsoFish/arrkit/httpx"
@@ -104,5 +105,53 @@ func TestResumeFailsWhenNeitherEndpointExists(t *testing.T) {
 	err := c.Resume(context.Background(), []string{"a"})
 	if !httpx.IsStatus(err, http.StatusNotFound) {
 		t.Fatalf("Resume error = %v, want HTTP 404", err)
+	}
+}
+
+// flakyStartServer answers torrents/start with 403 the first time (an expired
+// session) and 200 after that; login always succeeds.
+type flakyStartServer struct {
+	logins, starts, resumes atomic.Int64
+}
+
+func (s *flakyStartServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	switch r.URL.Path {
+	case "/api/v2/auth/login":
+		s.logins.Add(1)
+		http.SetCookie(w, &http.Cookie{Name: "SID", Value: "abc", Path: "/"})
+		_, _ = w.Write([]byte("Ok."))
+	case "/api/v2/torrents/start":
+		if s.starts.Add(1) == 1 {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	case "/api/v2/torrents/resume":
+		s.resumes.Add(1)
+		w.WriteHeader(http.StatusOK)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func TestResumeRenewsSessionAfter403OnStart(t *testing.T) {
+	qb := &flakyStartServer{}
+	srv := httptest.NewServer(qb)
+	defer srv.Close()
+	c, err := New(srv.URL, "admin", "adminadmin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Resume(context.Background(), []string{"h1"}); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	if got := qb.logins.Load(); got != 2 {
+		t.Errorf("logins = %d, want 2 (initial + renewal)", got)
+	}
+	if got := qb.starts.Load(); got != 2 {
+		t.Errorf("start posts = %d, want 2", got)
+	}
+	if got := qb.resumes.Load(); got != 0 {
+		t.Errorf("resume posts = %d, want 0 (a 403 is not a 404)", got)
 	}
 }

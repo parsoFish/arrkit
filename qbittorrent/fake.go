@@ -14,6 +14,9 @@ type Fake struct {
 	Prefs       Preferences
 	Calls       []string
 	Err         error
+	// LoginErr is what Login returns when Err is nil, e.g.
+	// ErrInvalidCredentials or ErrBanned.
+	LoginErr error
 
 	mu sync.Mutex // guards Calls
 }
@@ -58,4 +61,12 @@ func (f *Fake) Preferences(context.Context) (Preferences, error) {
 
 func (f *Fake) SetPreferences(_ context.Context, patch map[string]any) error {
 	return f.record("SetPreferences(%v)", patch)
+}
+
+// Login records the call and returns Err, or else LoginErr.
+func (f *Fake) Login(context.Context) error {
+	if err := f.record("Login()"); err != nil {
+		return err
+	}
+	return f.LoginErr
 }
