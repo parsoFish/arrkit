@@ -143,3 +143,42 @@ func TestFakeRecordsCalls(t *testing.T) {
 		t.Fatalf("fake: %+v %v %v", id, err, f.Calls)
 	}
 }
+
+func TestIdentityClaimed(t *testing.T) {
+	cases := map[string]bool{
+		`true`: true, `false`: false, `1`: true, `0`: false, `"1"`: true, `"0"`: false,
+		`"true"`: true, `null`: false,
+	}
+	for raw, want := range cases {
+		t.Run(raw, func(t *testing.T) {
+			body := `{"MediaContainer":{"claimed":` + raw + `,"machineIdentifier":"m","version":"v"}}`
+			id, err := identityFrom(t, body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if id.Claimed != want {
+				t.Fatalf("Claimed = %t, want %t", id.Claimed, want)
+			}
+		})
+	}
+	id, err := identityFrom(t, `{"MediaContainer":{"machineIdentifier":"m","version":"v"}}`)
+	if err != nil || id.Claimed {
+		t.Fatalf("absent claimed: %+v %v, want false", id, err)
+	}
+	if _, err := identityFrom(t, `{"MediaContainer":{"claimed":"maybe"}}`); err == nil {
+		t.Fatal("expected a decode error for claimed=\"maybe\"")
+	}
+}
+
+func identityFrom(t *testing.T, body string) (Identity, error) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+	c, err := New(srv.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.Identity(context.Background())
+}

@@ -13,6 +13,8 @@ type Fake struct {
 	RequestList []Request
 	Calls       []string
 	Err         error
+	// AuthErr is what CheckAuth returns when Err is nil.
+	AuthErr error
 
 	mu sync.Mutex // guards Calls
 }

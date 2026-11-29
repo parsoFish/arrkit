@@ -33,8 +33,9 @@ func New(baseURL, token string, opts ...httpx.Option) (*HTTPClient, error) {
 // rawIdentity mirrors the wire shape of GET /identity.
 type rawIdentity struct {
 	MediaContainer struct {
-		MachineIdentifier string `json:"machineIdentifier"`
-		Version           string `json:"version"`
+		MachineIdentifier string    `json:"machineIdentifier"`
+		Version           string    `json:"version"`
+		Claimed           looseBool `json:"claimed"`
 	} `json:"MediaContainer"`
 }
 
@@ -46,6 +47,7 @@ func (c *HTTPClient) Identity(ctx context.Context) (Identity, error) {
 	return Identity{
 		MachineIdentifier: raw.MediaContainer.MachineIdentifier,
 		Version:           raw.MediaContainer.Version,
+		Claimed:           bool(raw.MediaContainer.Claimed),
 	}, nil
 }
 

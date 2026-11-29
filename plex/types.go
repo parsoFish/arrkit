@@ -9,9 +9,28 @@ import (
 )
 
 // Identity is Plex's server identity, available without authentication.
+// Claimed is false for a server nobody has signed in to yet.
 type Identity struct {
 	MachineIdentifier string `json:"machineIdentifier"`
 	Version           string `json:"version"`
+	Claimed           bool   `json:"claimed"`
+}
+
+// looseBool decodes Plex's claimed attribute, which arrives as a JSON
+// boolean, a number or a quoted "0"/"1" depending on the server version.
+// null decodes as false.
+type looseBool bool
+
+func (b *looseBool) UnmarshalJSON(data []byte) error {
+	switch string(data) {
+	case "true", "1", `"1"`, `"true"`:
+		*b = true
+	case "false", "0", `"0"`, `"false"`, "null":
+		*b = false
+	default:
+		return fmt.Errorf("plex: decode boolean %q", data)
+	}
+	return nil
 }
 
 // Library is a Plex library section (e.g. "Movies", "TV Shows").
