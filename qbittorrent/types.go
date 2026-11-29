@@ -10,8 +10,10 @@ import (
 
 // Torrent is a single entry from /api/v2/torrents/info.
 type Torrent struct {
-	Hash         string        `json:"hash"`
-	Name         string        `json:"name"`
+	Hash string `json:"hash"`
+	Name string `json:"name"`
+	// State uses qBittorrent 5 names; 4.x paused* states arrive as stopped*
+	// (see NormalizeState).
 	State        string        `json:"state"`
 	Category     string        `json:"category"`
 	SavePath     string        `json:"savePath"`
