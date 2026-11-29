@@ -27,7 +27,21 @@ It was extracted from [healarr](https://github.com/parsoFish/healarr), which use
 
 Every `HTTPClient` is safe for concurrent use, and so is every `Fake`.
 
-qBittorrent 5.0 renamed `torrents/resume` to `torrents/start`. `Resume` tries `start` and falls back to `resume` on a 404, so it works on 4.x and 5.x. Torrent `State` values are passed through as the server sends them: 5.x reports `stoppedUP` where 4.x reported `pausedUP`.
+qBittorrent 5.0 renamed `torrents/resume` to `torrents/start`. `Resume` tries `start` and falls back to `resume` on a 404, so it works on 4.x and 5.x. It also renamed the paused states: `Torrents` reports the 5.x names on both, so a 4.x `pausedUP`, `pausedDL` or `paused` arrives as `stoppedUP`, `stoppedDL` or `stopped` (`qbittorrent.NormalizeState` does the same for a raw name).
+
+## Checking credentials
+
+Every 401 or 403 answer matches `httpx.ErrUnauthorized` through `errors.Is`, so one check tells "the service rejected the key" apart from "the service is down" or "the request failed". The service-specific errors match it too:
+
+| Package | Call | Errors |
+|---|---|---|
+| `qbittorrent` | `Login(ctx)` (on `HTTPClient` and `Fake`; interface `Authenticator`) | `ErrInvalidCredentials` (HTTP 200 `Fails.` or 401), `ErrBanned` (403 on login: the IP is banned after too many failed logins) |
+| `tautulli` | any call, e.g. `Ping` | `ErrInvalidAPIKey`; `ErrAPIDisabled` when the API is switched off (not an auth error) |
+| `overseerr` | `CheckAuth(ctx)` (interface `AuthChecker`), calls `/api/v1/auth/me` | a 401/403 `*httpx.APIError` |
+| `plex` | `Identity` needs no token and reports `Claimed`; any call with a token answers 401 for a bad one | a 401 `*httpx.APIError` |
+| radarr, sonarr, prowlarr | any call, e.g. `Health` | a 401 `*httpx.APIError` |
+
+qBittorrent bans an IP after a few failed logins. After a rejected login, an `HTTPClient` answers the same error for 30 seconds without contacting the server. Its credentials are fixed when it is built, so build a new client for new credentials. A caller that waits for another caller's login gives up when its context ends. `Login` and `CheckAuth` sit on their own small interfaces, not on `Client`, so existing `Client` implementations keep compiling. `Fake.LoginErr` and `Fake.AuthErr` drive their error paths.
 
 ## Usage
 
@@ -95,14 +109,19 @@ A `Fake`'s methods can be called from many goroutines at once. Read `Calls` only
 `httpx` puts every URL through one redaction step (`redactURL`) before it reaches an error:
 
 - query parameter values become `REDACTED` (the names are kept),
-- a userinfo password becomes `xxxxx` (the username is kept),
+- any userinfo is replaced whole by `xxxxx` (a username alone can be a token),
+- the fragment is dropped,
 - a URL that does not parse is replaced whole.
 
-That covers the `URL` field and message of `*httpx.APIError`, and transport errors, including the `*url.Error` the standard library wraps. `httpx.New` returns one fixed error for any invalid base URL, `httpx: invalid base URL (value not shown; it may contain credentials)`, and it never echoes the input. When a failed request carried a query string, `APIError.Body` is a placeholder, because a server may echo its query back.
+That covers the `URL` field and message of `*httpx.APIError`, transport errors (including the `*url.Error` the standard library wraps) and `Client.BaseURL()`. `httpx.New` returns one fixed error for any invalid base URL, `httpx: invalid base URL (value not shown; it may contain credentials)`, and it never echoes the input. qBittorrent's `Referer` header is built from the base URL's scheme and host only.
 
-Still visible in errors: the username in userinfo when there is no password, query parameter names, the URL path, and the fragment. Keep secrets out of those.
+Response bodies:
 
-Not redacted: the response body of a failed request without a query string (`APIError.Body`; the message shows its first 200 bytes) and the first 200 bytes of a response that fails to decode. Header values, including `X-Api-Key`, `X-Plex-Token` and the qBittorrent session cookie, are never put in an error.
+- When a failed request carried a query string, `APIError.Body` is a placeholder, because a server may echo its query back.
+- An arr-style validation response (`[{"propertyName": …, "errorMessage": …, "attemptedValue": …}]`) is reduced to `propertyName` and `errorMessage`. It is in `APIError.Validation`, and `Body` reads `propertyName: errorMessage; …`. `attemptedValue`, which can be a password, is dropped.
+- A response that fails to decode as JSON is not quoted in the error.
+
+Still visible in errors: query parameter names, the URL path, and the body of any other failed request without a query string (`APIError.Body`; the message shows its first 200 bytes). Header values, including `X-Api-Key`, `X-Plex-Token` and the qBittorrent session cookie, are never put in an error.
 
 ## Working across repositories
 
